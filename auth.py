@@ -154,8 +154,8 @@ def startup_messages(settings: AuthSettings) -> list[tuple[int, str]]:
 
 
 class StderrLogging:
-    """Makes sure the auth logger's lines are written somewhere while the
-    service runs.
+    """Makes sure a logger's lines are written somewhere while the service
+    runs: the auth logger's, or those of the logger it is given.
 
     install() does two things:
 
@@ -172,25 +172,26 @@ class StderrLogging:
 
     FORMAT = "email-agent: %(levelname)s %(message)s"
 
-    def __init__(self) -> None:
+    def __init__(self, target: logging.Logger | None = None) -> None:
+        self._logger = target if target is not None else logger
         self._handler: logging.Handler | None = None
         self._set_level = False
 
     def install(self) -> None:
-        if not logger.hasHandlers():
+        if not self._logger.hasHandlers():
             self._handler = logging.StreamHandler()
             self._handler.setFormatter(logging.Formatter(self.FORMAT))
-            logger.addHandler(self._handler)
-        if logger.level == logging.NOTSET:
-            logger.setLevel(logging.INFO)
+            self._logger.addHandler(self._handler)
+        if self._logger.level == logging.NOTSET:
+            self._logger.setLevel(logging.INFO)
             self._set_level = True
 
     def remove(self) -> None:
         if self._handler is not None:
-            logger.removeHandler(self._handler)
+            self._logger.removeHandler(self._handler)
             self._handler = None
         if self._set_level:
-            logger.setLevel(logging.NOTSET)
+            self._logger.setLevel(logging.NOTSET)
             self._set_level = False
 
 
@@ -304,6 +305,9 @@ def _entry_error(position: int, problem: str) -> AuthConfigError:
 
 
 UNAUTHORIZED_DETAIL = "Missing or invalid bearer token"
+# Where the middleware leaves its Decision for the request, in the ASGI
+# scope, for a route that needs more than the mode asks for.
+DECISION_SCOPE_KEY = "email_agent.auth_decision"
 NOT_CONFIGURED_DETAIL = "Authentication is not configured"
 
 
@@ -344,6 +348,11 @@ class BearerAuthMiddleware:
     `exempt_paths` (exact match) skips the check. When `get_settings`
     returns None (the settings could not be loaded), a checked HTTP request
     gets 503 and a WebSocket handshake is closed with code 1011.
+
+    The Decision made for a request is left in its scope under
+    DECISION_SCOPE_KEY. Whatever the scope held under that key on the way in
+    is removed first, so a request that was not checked here (an exempt
+    path) carries none.
     """
 
     def __init__(
@@ -358,6 +367,7 @@ class BearerAuthMiddleware:
         self.exempt_paths = frozenset(exempt_paths)
 
     async def __call__(self, scope, receive, send) -> None:
+        scope.pop(DECISION_SCOPE_KEY, None)
         if scope["type"] == "lifespan" or scope.get("path") in self.exempt_paths:
             await self.app(scope, receive, send)
             return
@@ -367,6 +377,7 @@ class BearerAuthMiddleware:
             await self._refuse_unconfigured(scope, receive, send)
             return
         decision = decide(settings, authorization)
+        scope[DECISION_SCOPE_KEY] = decision
         _log_decision(decision, scope)
         if decision.allowed:
             await self.app(scope, receive, send)

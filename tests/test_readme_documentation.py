@@ -189,3 +189,23 @@ def test_env_example_copied_as_it_is_starts_in_off_mode_and_not_in_the_default()
         auth.load_auth_settings({"EMAIL_AGENT_API_KEYS": keys})
     settings = auth.load_auth_settings({"EMAIL_AGENT_AUTH": "off", "EMAIL_AGENT_API_KEYS": keys})
     assert settings.mode is auth.AuthMode.OFF
+
+
+def test_the_relay_setting_is_documented_where_an_operator_looks():
+    root = Path(__file__).parent.parent
+    readme = root.joinpath("README.md").read_text()
+    env_example = root.joinpath(".env.example").read_text()
+
+    assert "| `EMAIL_AGENT_RELAY_LABEL_ID` |" in readme, "missing from the variables table"
+    assert "\n## The relay label\n" in readme
+    assert "\n# EMAIL_AGENT_RELAY_LABEL_ID=\n" in env_example, (
+        ".env.example must list the setting commented out, so a copied file leaves the relay off"
+    )
+
+
+def test_the_documented_untrusted_notice_is_the_one_the_service_sends():
+    import thread_relay
+
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+
+    assert thread_relay.UNTRUSTED_NOTICE in readme

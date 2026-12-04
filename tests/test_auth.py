@@ -481,3 +481,117 @@ class TestDocumentedMintingCommand:
 
         assert len(token) == 43
         assert _accepts(auth.parse_api_keys(f"assistant:{token}")[0], token)
+
+
+def _recording_app(mode: str, exempt_paths=()):
+    """The middleware around an application that records the scope it was
+    called with."""
+    from starlette.responses import PlainTextResponse
+
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append(dict(scope))
+        await PlainTextResponse("served")(scope, receive, send)
+
+    settings = _settings(mode)
+    wrapped = auth.BearerAuthMiddleware(
+        inner, get_settings=lambda: settings, exempt_paths=exempt_paths
+    )
+    return wrapped, seen
+
+
+class TestMiddlewareRecordsItsDecision:
+    """A route that needs more than the mode asks for (the thread relay
+    needs a valid token in every mode) reads the decision the check made
+    for this request from the ASGI scope."""
+
+    def test_a_valid_token_is_recorded_with_the_callers_name(self):
+        from starlette.testclient import TestClient
+
+        wrapped, seen = _recording_app("required")
+
+        TestClient(wrapped).get("/page", headers={"Authorization": f"Bearer {TOKEN_B}"})
+
+        (scope,) = seen
+        assert scope[auth.DECISION_SCOPE_KEY] == auth.Decision(
+            allowed=True, caller="beta", credential="valid"
+        )
+
+    @pytest.mark.parametrize("mode, credential", [("optional", "none"), ("off", "unchecked")])
+    def test_a_request_served_without_a_token_is_recorded_as_such(self, mode, credential):
+        from starlette.testclient import TestClient
+
+        wrapped, seen = _recording_app(mode)
+
+        TestClient(wrapped).get("/page")
+
+        (scope,) = seen
+        assert scope[auth.DECISION_SCOPE_KEY] == auth.Decision(
+            allowed=True, caller=None, credential=credential
+        )
+
+    async def test_a_decision_already_in_the_scope_is_replaced(self):
+        wrapped, seen = _recording_app("optional")
+        forged = auth.Decision(allowed=True, caller="forged", credential="valid")
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/page",
+            "headers": [],
+            auth.DECISION_SCOPE_KEY: forged,
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            pass
+
+        await wrapped(scope, receive, send)
+
+        assert seen[0][auth.DECISION_SCOPE_KEY].credential == "none"
+
+    async def test_an_exempt_path_carries_no_decision_even_a_forged_one(self):
+        wrapped, seen = _recording_app("required", exempt_paths=("/page",))
+        forged = auth.Decision(allowed=True, caller="forged", credential="valid")
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/page",
+            "headers": [],
+            auth.DECISION_SCOPE_KEY: forged,
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            pass
+
+        await wrapped(scope, receive, send)
+
+        assert auth.DECISION_SCOPE_KEY not in seen[0]
+
+
+class TestStderrLoggingForAnotherLogger:
+    def test_it_serves_the_logger_it_is_given_and_leaves_the_auth_logger_alone(self):
+        import logging
+
+        other = logging.getLogger("email_agent.test_other")
+        other.propagate = False
+        auth_handlers = list(auth.logger.handlers)
+        auth_level = auth.logger.level
+        stderr_logging = auth.StderrLogging(other)
+
+        stderr_logging.install()
+        try:
+            assert len(other.handlers) == 1
+            assert other.level == logging.INFO
+            assert auth.logger.handlers == auth_handlers
+            assert auth.logger.level == auth_level
+        finally:
+            stderr_logging.remove()
+
+        assert other.handlers == []
+        assert other.level == logging.NOTSET
