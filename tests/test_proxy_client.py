@@ -189,3 +189,20 @@ class TestApprovalGateTimeoutFollowsProxyWindow:
             env=env, capture_output=True, text=True, check=True,
         ).stdout.strip()
         assert out == repr(expected_read)
+
+
+class TestGetThread:
+    async def test_reads_the_thread_in_full_with_one_short_get(self):
+        cls = _fake_async_client_class({"id": "18f0000000900001", "messages": []})
+        with patch("proxy_client.httpx.AsyncClient", cls):
+            proxy = GmailProxyClient(proxy_url="http://proxy", api_key="key")
+            result = await proxy.get_thread("18f0000000900001")
+
+        inner = cls.return_value.__aenter__.return_value
+        inner.get.assert_awaited_once()
+        (url,), kwargs = inner.get.call_args
+        assert url == "http://proxy/gmail/v1/users/me/threads/18f0000000900001"
+        assert kwargs["params"] == {"format": "full"}
+        assert not inner.post.called
+        assert _read_timeout(cls.call_args.kwargs["timeout"]) == 30.0
+        assert result == {"id": "18f0000000900001", "messages": []}

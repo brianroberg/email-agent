@@ -248,6 +248,24 @@ class GmailProxyClient:
             response = await client.get(url, headers=self._get_headers(), params=params)
             return self._handle_response(response)
 
+    async def get_thread(self, thread_id: str, user_id: str = "me") -> dict:
+        """Get a thread with every message in full (headers, labels, bodies).
+
+        Args:
+            thread_id: The ID of the thread to retrieve.
+            user_id: The user's email address or 'me' for authenticated user.
+
+        Returns:
+            The thread resource, with its messages in Gmail's order.
+        """
+        url = f"{self.proxy_url}/gmail/v1/users/{user_id}/threads/{thread_id}"
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                url, headers=self._get_headers(), params={"format": "full"}
+            )
+            return self._handle_response(response)
+
     async def modify_message(
         self,
         message_id: str,
